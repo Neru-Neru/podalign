@@ -4,6 +4,7 @@ export type StageStatus =
   | "pending" | "running" | "done" | "failed" | "approved" | "stale";
 
 export interface StageState {
+  input_fingerprint?: string | null;
   params: Record<string, unknown>;
   status: StageStatus;
   effective_status: StageStatus;
@@ -112,10 +113,12 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ bytes, filename }),
     }),
-  previewUrl: (id: string, stage: string, name: string) =>
-    `/api/projects/${id}/stages/${stage}/preview?name=${name}`,
-  peaksUrl: (id: string, stage: string, name: string) =>
-    `/api/projects/${id}/stages/${stage}/peaks?name=${name}`,
+  previewUrl: (id: string, stage: string, name: string, revision?: string) =>
+    `/api/projects/${id}/stages/${stage}/preview?name=${name}${revision ? `&v=${encodeURIComponent(revision)}` : ""}`,
+  peaksUrl: (id: string, stage: string, name: string, revision?: string) =>
+    `/api/projects/${id}/stages/${stage}/peaks?name=${name}${revision ? `&v=${encodeURIComponent(revision)}` : ""}`,
+  peaksRangeUrl: (id: string, stage: string, name: string, start: number, end: number, revision?: string) =>
+    `/api/projects/${id}/stages/${stage}/peaks?name=${name}&start_s=${start}&end_s=${end}${revision ? `&v=${encodeURIComponent(revision)}` : ""}`,
   downloadUrl: (id: string, artifact: string) =>
     `/api/projects/${id}/download/${artifact}`,
 };

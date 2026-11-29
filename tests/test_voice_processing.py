@@ -78,7 +78,8 @@ def test_delayed_and_inverted_bleed_is_detected():
     assert bleed_pairs({'a': clean, 'b': unrelated}) == []
 
 
-def test_degradation_retry_always_reads_original(tmp_path, monkeypatch):
+@pytest.mark.parametrize("amount_override", [None, 6.0])
+def test_degradation_retry_always_reads_original(tmp_path, monkeypatch, amount_override):
     import app.pipeline.denoise as module
     clean, mask = synthetic_speech()
     source, out = tmp_path/'in.wav', tmp_path/'out.wav'
@@ -90,7 +91,7 @@ def test_degradation_retry_always_reads_original(tmp_path, monkeypatch):
         original(src, dest, amount, noise, protection)
     monkeypatch.setattr(module, 'render_nr', render)
     monkeypatch.setattr(module, 'nr_quality', lambda *args: {'suspected': True, 'valid': True})
-    result = module.verified_nr(source, out, 'medium', 12, True)
+    result = module.verified_nr(source, out, 'medium', 12, True, amount_override=amount_override)
     assert result['nr_db'] == 0
     assert all(path == source for path, _ in calls)
     assert len(calls) <= 3

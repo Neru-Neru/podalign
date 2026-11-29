@@ -8,6 +8,8 @@ dependencies = [
     "fastapi>=0.110",
     "uvicorn>=0.29",
     "numpy>=1.26",
+    "onnxruntime>=1.16.1,<1.24; python_version < '3.11'",
+    "onnxruntime>=1.16.1,<2; python_version >= '3.11'",
 ]
 
 [dependency-groups]

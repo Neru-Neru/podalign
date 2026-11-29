@@ -133,6 +133,26 @@ until you set this field. Rerun and approve Mix, then rerun Master and Export.
 **Q. Does it work for 2-host or 4-host shows?**
 Two- and three-host episodes are supported. Upload at least two of speaker A/B/C; the third recording can be omitted. Four or more hosts are not supported.
 
+**Q. What if noise reduction changes a speaker's voice?**
+
+Cleanup has per-speaker **Auto / Manual / Off** settings. New projects default to Auto,
+which applies 0, 3, or 6 dB based on speech and background-noise levels. Insufficient
+speech/noise samples, variable noise, or poor separation result in 0 dB with an explanation.
+This is a conservative recommendation, not a guarantee of optimal sound.
+
+Manual accepts 0 or 0.1–12 dB. Off and manual 0 dB bypass NR while keeping the other
+Cleanup filters. Compare the original, processed audio, and **NR-removed signal** at the
+same position. If clear speech appears in the removed signal, reduce NR or turn it off.
+The advanced noise-tracking switch controls tracking during processing, independently
+of automatic strength selection. Rerun and listen before approving changed settings.
+
+Existing projects retain their previous shared manual settings; changing one speaker
+does not change the others. Silero VAD and its ONNX model are bundled: recordings stay
+local and no model download is needed at runtime. FFmpeg builds without the optional
+gain-smoothing parameter skip it and display a warning.
+
+All NR modes share float intermediates, latency/tail compensation, degradation retries, gain caps, and a final true-peak check. Advanced common/per-track NR modes take precedence over the speaker Auto/Manual/Off controls; select the inherited setting to use those speaker controls. The removed-signal preview is the difference between the aligned pre-NR and actual accepted NR output, before downstream filters and gain.
+
 ## For the curious: how it works
 
 <details>
@@ -164,7 +184,7 @@ its upstream artifacts + parameters.
 | 0 Ingest | ffprobe validation → unify to 48 kHz / FLAC 24-bit → clipping / DC / silence QC |
 | 1 Sync | offset + clock-drift estimation and correction |
 | 2 Trim | manually select one shared range from three or four waveforms and trim at 48 kHz sample boundaries |
-| 3 Cleanup | high-pass 80 Hz → auto hum notch (50/60 Hz detection) → declick/declip → `afftdn` NR (≤12 dB) → de-esser → gentle gate → linear gain to -20 LUFS |
+| 3 Cleanup | high-pass 80 Hz → auto hum notch (50/60 Hz detection) → declick/declip → per-speaker `afftdn` NR (Auto 0/3/6 dB, Manual ≤12 dB, or Off) → de-esser → gentle gate → linear gain to -20 LUFS |
 | 4 Dynamics | two-stage compression (glue 2.5:1 → peak 6:1) + subtle EQ |
 | 5 Mix | place the jingle, voice bus, and looped/ducked BGM on an absolute timeline → `amix` (by default: jingle at 0, voice at jingle end, BGM 10 seconds later with a 2-second fade-in) |
 | 6 Master | two-pass linear `loudnorm` to -16 LUFS / -1.5 dBTP → safety limiter -1.0 dB |
@@ -185,6 +205,7 @@ Developer notes:
 ```bash
 uv run pytest -q                                      # all tests, incl. E2E (~2 min)
 uv run pytest -q --ignore=tests/test_pipeline_e2e.py  # fast tests only
+cd web && npm run test:trim && npm run test:cleanup && cd ..  # browser tests; requires Chrome
 
 # frontend development with hot reload
 uv run uvicorn app.main:app --reload          # backend on :8000
@@ -202,3 +223,15 @@ The Docker image additionally bundles **ffmpeg with librubberband (GPL)**;
 see [NOTICE](NOTICE) for the required attribution and source availability.
 
 Cleanup gain safety and reproducible A/B checks: [docs/audio-safety.md](docs/audio-safety.md).
+
+### Feedback updates (2026-10-24)
+
+The workspace is centered and responsive. Stage headers show elapsed/finished processing time, and original filenames remain visible after upload. Trim accepts mm:ss (including fractional seconds); select a range and press Play to listen on a zero-based timeline for that selection.
+
+Cleanup now offers optional declicking even without clipping. It defaults on for new projects; existing settings are preserved. Drag a range in the Cleanup waveform and right-click **無音にする** to silence it for that speaker, or use the time fields and button. Delete unwanted ranges from the list. Preview uses the upstream audio; rerun Cleanup to apply edits and compare the processed result, then rerun affected downstream stages. Edits use the post-Trim timeline (post-Sync for legacy projects) and preserve duration at 48 kHz sample boundaries.
+
+For long recordings, roughly select the noisy section and click **選択範囲を拡大** (zoom to selection). Zoom in/out or return to the full recording, navigate with the position slider or start-time field, and drag either selection handle to fine-tune the boundaries. Zoomed windows load finer waveform peaks from that interval, including after intermediate FLAC files have been evicted.
+
+The transient filter uses FFmpeg [adeclick](https://ffmpeg.org/ffmpeg-filters.html#adeclick). Sustained rustling or noise overlapping speech may remain; adjust per-speaker NR and listen for voice changes. New projects default to a Mix pan width of 0; existing values are preserved.
+
+Run `cd web && npm run test:feedback` for layout, filenames, and processing-time regressions.

@@ -41,7 +41,7 @@ jobs:
       - name: Install browser for GUI regression tests
         uses: browser-actions/setup-chrome@v1
         id: chrome
-      - run: npm run test:trim
+      - run: npm run test:trim && npm run test:cleanup && npm run test:feedback
         working-directory: web
         env:
           CHROME_BIN: ${{ steps.chrome.outputs.chrome-path }}

@@ -99,3 +99,45 @@ def test_complete_cleanup_with_nr_selection(data_dir, monkeypatch, mode):
     assert len(ffmpeg.decode_f32(ctx.out_dir/'speaker_a.flac', rate=48000)) == len(clean)
     assert not list(ctx.out_dir.glob('_*.wav'))
     json.dumps(report, allow_nan=False)
+
+
+@pytest.mark.parametrize("mode", ["auto", "manual"])
+def test_speaker_nr_keeps_gain_limits_and_exact_manual_silence(data_dir, monkeypatch, mode):
+    doc = prj.create_project("話者別NRと安全策の統合")
+    role = "speaker_a"
+    doc["assets"][role] = {}
+    doc["stages"]["ingest"]["report"] = {"tracks": {role: {"duration_s": 8}}}
+    doc["stages"]["sync"]["report"] = {
+        "offsets_ms": {role: 0}, "drift_ppm": {role: 0}, "drift_corrected": {role: False},
+        "program_length_samples": 8 * 48000,
+    }
+    doc["stages"]["trim"]["report"] = {"start_sample": 0, "end_sample": 8 * 48000}
+    directory = storage.stage_dir(doc["id"], "trim")
+    directory.mkdir(parents=True)
+    clean, speech = synthetic_speech(seed=93, duration=8)
+    samples = add_noise(clean, speech, 20, seed=94)
+    samples[3 * 48000] = 0.95
+    write_float(directory / "input.wav", samples)
+    ffmpeg.run(["-i", str(directory / "input.wav"), *ffmpeg.FLAC24, str(directory / f"{role}.flac")])
+    ctx = StageContext(doc["id"], "cleanup", doc)
+    monkeypatch.setattr(ctx, "make_preview", lambda *args, **kwargs: None)
+    monkeypatch.setattr(ctx, "make_peaks", lambda *args: None)
+    first, last = 48001, 72003
+    params = {**prj.DEFAULT_PARAMS["cleanup"], "declick_enabled": False,
+              "track_max_gain_db": {role: 0}, "peak_ceiling_dbtp": -6,
+              "nr_by_speaker": {role: {"mode": mode, "reduction_db": 3.0, "track_noise": False}},
+              "mute_regions": {role: [{"start_s": first / 48000, "end_s": last / 48000}]}}
+    track = s2_cleanup.run(ctx, params)["tracks"][role]
+    processed = ffmpeg.decode_f32(ctx.out_dir / f"{role}.flac", rate=48000)
+    assert len(processed) == len(samples)
+    assert np.all(np.isfinite(processed))
+    assert not np.any(processed[first:last])
+    assert np.any(processed[:first]) and np.any(processed[last:])
+    assert track["nr_mode"] == mode
+    assert track["gain_policy"]["max_gain_db"] == 0
+    assert track["applied_gain_db"] <= 0
+    assert track["true_peak_after_gain"] <= -6
+    assert not track["denoise"]["quality"]["suspected"]
+    assert len(track["denoise"]["attempts"]) <= 3
+    assert not list(ctx.out_dir.glob("_*.wav"))
+    json.dumps(track, allow_nan=False)

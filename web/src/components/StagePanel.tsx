@@ -3,6 +3,10 @@ import { Project, StageState, api, STAGE_LABELS, speakerRoles } from "../api";
 import ABPlayer from "./ABPlayer";
 import SyncView from "./SyncView";
 import TrimView from "./TrimView";
+import CleanupFields from "./CleanupFields";
+import CleanupEditor from "./CleanupEditor";
+import StageRuntime from "./StageRuntime";
+import { formatTime } from "../time";
 
 const LEGACY_STAGE_LABELS: Record<string, string> = {
   cleanup: "2. Cleanup(整音)", dynamics: "3. Dynamics(コンプ・EQ)",
@@ -107,7 +111,7 @@ function ParamFields({
         const p = [...path, key];
         const label = p.map(part => PARAM_LABELS[part] ?? part).join(" / ");
         const choices: Record<string, Record<string, string>> = {
-          denoise_mode: { legacy: "従来の処理", off: "無効", auto: "自動判定", light: "弱", medium: "中" },
+          denoise_mode: { legacy: "話者別設定／従来設定", off: "無効", auto: "自動判定", light: "弱", medium: "中" },
           anchor_mode: { uniform: "等間隔（従来）", vad: "発話区間を優先" },
           fit_method: { theil_sen: "Theil–Sen（従来）", ransac: "RANSAC" },
           resample_method: { rubberband: "Rubber Band（従来）", polyphase: "Polyphase（微小な音程変化あり）" },
@@ -143,11 +147,13 @@ function ParamFields({
   );
 }
 
-function CleanupFields({ params, speakers, onChange }: {
+function CleanupSafetyFields({ params, speakers, onChange }: {
   params: Record<string, any>; speakers: string[];
   onChange: (path: string[], v: unknown) => void;
 }) {
-  const { track_max_gain_db: overrides = {}, track_denoise_mode: nrOverrides = {}, ...common } = params;
+  const { track_max_gain_db: overrides = {}, track_denoise_mode: nrOverrides = {}, ...rest } = params;
+  const common = Object.fromEntries(Object.entries(rest).filter(([key]) =>
+    !["nr_default", "nr_by_speaker", "declick_enabled", "mute_regions"].includes(key)));
   return <>
     <ParamFields value={{ max_gain_db: 12, silence_gate_lufs: -60,
       peak_ceiling_dbtp: -1, denoise_mode: "legacy", speech_band_protection: true, ...common }} path={[]} onChange={onChange} />
@@ -260,7 +266,7 @@ function MixFields({
       </div>
       <h4>ミックス設定</h4>
       <ParamFields value={{
-        pan_width: params.pan_width, premix_gain_db: params.premix_gain_db,
+        pan_width: params.pan_width ?? 0, premix_gain_db: params.premix_gain_db,
         bgm_bed_db: params.bgm_bed_db, duck_threshold_db: params.duck_threshold_db,
         duck_ratio: params.duck_ratio, bgm_loop_crossfade_s: params.bgm_loop_crossfade_s,
       }} path={[]} onChange={onChange} />
@@ -310,10 +316,10 @@ function StageReport({ stage, state }: { stage: string; state: StageState }) {
   if (stage === "sync") return <SyncView stage={state} />;
   if (stage === "trim") {
     return <ReportTable rows={[
-      ["指定開始", r.requested_start_s == null ? "0 (既定)" : `${r.requested_start_s} 秒`],
-      ["指定終了", r.requested_end_s == null ? "Sync の全長 (既定)" : `${r.requested_end_s} 秒`],
-      ["適用範囲", `${r.applied_start_s} - ${r.applied_end_s} 秒`],
-      ["出力長", `${r.output_length_s} 秒`],
+      ["指定開始", r.requested_start_s == null ? "00:00 (既定)" : formatTime(r.requested_start_s, true)],
+      ["指定終了", r.requested_end_s == null ? "Sync の全長 (既定)" : formatTime(r.requested_end_s, true)],
+      ["適用範囲", `${formatTime(r.applied_start_s, true)} - ${formatTime(r.applied_end_s, true)}`],
+      ["出力長", formatTime(r.output_length_s, true)],
       ["境界", `${r.start_sample} - ${r.end_sample} samples @ ${r.sample_rate}Hz`],
     ]} />;
   }
@@ -322,21 +328,28 @@ function StageReport({ stage, state }: { stage: string; state: StageState }) {
       <div className="report">
         <table>
           <thead><tr>
-            <th>トラック</th><th>ノイズフロア</th><th>ハム</th><th>NR量</th><th>整合ゲイン</th><th>整音後音量</th><th>整音後ピーク</th><th>NR判定</th>
+            <th>トラック</th><th>モード</th><th>推定ノイズ</th><th>声とのレベル差</th>
+            <th>推奨量</th><th>適用量</th><th>推定の確かさ</th><th>自動判定理由</th><th>ハム</th><th>整合ゲイン</th><th>整音後音量</th><th>整音後ピーク</th><th>NR品質検査</th>
           </tr></thead>
           <tbody>
             {Object.entries(r.tracks ?? {}).map(([role, t]: [string, any]) => (
               <tr key={role}>
                 <td>{role}</td>
-                <td>{t.noise_floor_db} dB</td>
-                <td>{t.hum_hz ? `${t.hum_hz}Hz 除去` : "なし"}</td>
+                <td>{({ auto: "自動", manual: "手動", off: "無効", light: "弱", medium: "中", legacy: "従来設定" } as Record<string, string>)[t.nr_mode] ?? "従来設定"}</td>
+                <td>{t.noise_estimate_db != null ? `${t.noise_estimate_db} dBFS`
+                  : t.legacy_nr || !t.nr_mode ? `${t.noise_floor_db} dBFS` : "判定できません"}</td>
+                <td>{t.level_gap_db != null ? `${t.level_gap_db} dB` : "-"}</td>
+                <td>{t.recommended_db != null ? `${t.recommended_db} dB` : "-"}</td>
                 <td>{t.nr_db} dB</td>
+                <td>{t.confidence === "high" ? "高" : t.confidence === "low" ? "低" : "-"}</td>
+                <td>{t.reason ?? "従来の共通設定"}</td>
+                <td>{t.hum_hz ? `${t.hum_hz}Hz 除去` : "なし"}</td>
                 <td>{t.align_gain_db > 0 ? "+" : ""}{t.align_gain_db} dB
                   {t.gain_limit_reasons?.length > 0 && " (安全制限)"}</td>
                 <td>{t.loudness_after_gain ?? "—"} LUFS</td>
                 <td>{t.true_peak_after_gain ?? "—"} dBTP</td>
-                <td>{t.denoise?.analysis?.snr_db != null ? `推定SNR ${t.denoise.analysis.snr_db.toFixed(1)} dB` : "推定なし"}
-                  {t.denoise?.attempts?.length > 1 && " / 劣化検査で処理を軽減"}</td>
+                <td>{t.denoise?.analysis?.snr_db != null ? "推定SNR " + t.denoise.analysis.snr_db.toFixed(1) + " dB / " : ""}
+                  {t.denoise?.attempts?.length > 1 ? "劣化検査で処理を軽減" : t.denoise?.quality?.valid ? "確認済み" : "判定材料なし"}</td>
               </tr>
             ))}
           </tbody>
@@ -382,6 +395,11 @@ export default function StagePanel({
   const [params, setParams] = useState<Record<string, any>>(state.params);
   const [error, setError] = useState("");
   const savedParams = JSON.stringify(state.params);
+  const cleanupDirty = stage === "cleanup" && JSON.stringify(params) !== savedParams;
+  const revision = (s: string) => {
+    const value = project.stages[s];
+    return `${value?.input_fingerprint ?? ""}|${value?.finished_at ?? ""}`;
+  };
 
   // 承認されたら自動で折りたたむ(手動トグルは維持)
   useEffect(() => { setOpen(status !== "approved"); }, [status]);
@@ -422,12 +440,13 @@ export default function StagePanel({
         {status === "running" && state.progress && (
           <span className="progress-msg">{state.progress}</span>
         )}
+        <StageRuntime state={state} />
         <span className={`badge ${status}`}>{STATUS_LABELS[status]}</span>
       </div>
       {open && (
         <div onClick={e => e.stopPropagation()}>
           {stage === "trim" ? (
-            <TrimView
+            <TrimView key={revision("sync")}
               projectId={project.id} speakers={speakerRoles(project)} params={params}
               programLengthSamples={Number(project.stages.sync?.report?.program_length_samples ?? 0)}
               onChange={(start, end) => {
@@ -435,6 +454,13 @@ export default function StagePanel({
                 setParam(["end_s"], end);
               }}
             />
+          ) : stage === "cleanup" ? (
+            <>
+              <CleanupFields params={params} speakers={speakerRoles(project)} onChange={setParam} />
+              <div className="params"><CleanupSafetyFields params={params} speakers={speakerRoles(project)} onChange={setParam} /></div>
+              <CleanupEditor project={project} params={params} onChange={setParam}
+                revision={revision(project.stage_order.includes("trim") ? "trim" : "sync")} />
+            </>
           ) : stage === "mix" ? (
             <div className="params">
               <MixFields params={params}
@@ -443,10 +469,6 @@ export default function StagePanel({
             </div>
           ) : stage === "sync" ? (
             <div className="params"><SyncFields params={params} speakers={speakerRoles(project)} onChange={setParam} /></div>
-          ) : stage === "cleanup" ? (
-            <div className="params">
-              <CleanupFields params={params} speakers={speakerRoles(project)} onChange={setParam} />
-            </div>
           ) : Object.keys(params).length > 0 && (
             <div className="params">
               <ParamFields value={params} path={[]} onChange={setParam} />
@@ -458,7 +480,7 @@ export default function StagePanel({
                 ? "再実行" : "実行"}
             </button>
             {status === "done" && (
-              <button onClick={approve} disabled={Boolean(state.report?.approval_blocked)} style={{ background: "var(--ok)" }}>
+              <button onClick={approve} disabled={cleanupDirty || Boolean(state.report?.approval_blocked)} style={{ background: "var(--ok)" }}>
                 承認して次へ
               </button>
             )}
@@ -466,6 +488,7 @@ export default function StagePanel({
               <span className="muted">上流ステージの承認待ち</span>
             )}
           </div>
+          {cleanupDirty && <p className="muted">未反映の変更があります。実行して試聴してから承認してください。</p>}
           {error && <p className="log">{error}</p>}
           {status === "failed" && state.log_tail.length > 0 && (
             <p className="log">{state.log_tail.join("\n")}</p>
@@ -490,14 +513,17 @@ export default function StagePanel({
                 <div style={{ marginTop: 12 }}>
                   {tracksFor(stage, project).map(t => (
                     <ABPlayer
-                      key={t.name}
+                      key={`${t.name}|${revision(stage)}|${t.ab ? revision(t.ab.stage) : ""}`}
                       label={t.name}
-                      processedUrl={api.previewUrl(project.id, stage, t.name)}
+                      processedUrl={api.previewUrl(project.id, stage, t.name, revision(stage))}
+                      noiseUrl={stage === "cleanup" && state.report?.tracks?.[t.name]?.noise_preview
+                        ? api.previewUrl(project.id, stage, state.report.tracks[t.name].noise_preview, revision(stage))
+                        : undefined}
                       originalUrl={t.ab
-                        ? api.previewUrl(project.id, t.ab.stage, t.ab.name)
+                        ? api.previewUrl(project.id, t.ab.stage, t.ab.name, revision(t.ab.stage))
                         : undefined}
                       peaksUrl={t.peaks
-                        ? api.peaksUrl(project.id, stage, t.name)
+                        ? api.peaksUrl(project.id, stage, t.name, revision(stage))
                         : undefined}
                     />
                   ))}

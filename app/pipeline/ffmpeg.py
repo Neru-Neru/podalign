@@ -52,6 +52,15 @@ def verify_environment() -> None:
             "(Debian/Ubuntu・Homebrew の標準パッケージは有効)を使うか、"
             "同梱 Docker イメージで起動してください。"
         )
+    afftdn_options()  # Cache optional NR features before per-speaker threads run.
+
+
+@lru_cache(maxsize=1)
+def afftdn_options() -> frozenset[str]:
+    proc = subprocess.run(
+        [FFMPEG, "-hide_banner", "-h", "filter=afftdn"], capture_output=True, text=True
+    )
+    return frozenset(re.findall(r"^\s+(\w+)\s+<", proc.stdout + proc.stderr, re.MULTILINE))
 
 
 class FFmpegError(RuntimeError):
