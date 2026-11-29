@@ -7,7 +7,8 @@
 """
 from __future__ import annotations
 
-import hashlib
+import json
+import math
 import re
 import threading
 
@@ -16,7 +17,7 @@ from fastapi.responses import FileResponse
 
 from . import project as prj
 from . import runner, storage
-from .pipeline import ffmpeg
+from .pipeline import analysis, ffmpeg
 
 router = APIRouter(prefix="/api")
 
@@ -180,9 +181,29 @@ def stage_preview(project_id: str, stage: str, name: str):
 
 
 @router.get("/projects/{project_id}/stages/{stage}/peaks")
-def stage_peaks(project_id: str, stage: str, name: str):
+def stage_peaks(project_id: str, stage: str, name: str,
+                start_s: float | None = None, end_s: float | None = None):
     path = _stage_file(project_id, stage, "peaks", name, ".json")
-    return FileResponse(path, media_type="application/json")
+    if start_s is None and end_s is None:
+        return FileResponse(path, media_type="application/json")
+    if (start_s is None or end_s is None or not math.isfinite(start_s)
+            or not math.isfinite(end_s) or not 0 <= start_s < end_s
+            or end_s - start_s > 120):
+        raise HTTPException(422, "波形の詳細範囲は0以上の開始時刻と120秒以内の終了時刻で指定してください")
+    duration = float(json.loads(path.read_text(encoding="utf-8"))["duration"])
+    if end_s > duration + 1e-6:
+        raise HTTPException(422, "波形の詳細範囲が音声の長さを超えています")
+    # Preview audio survives GC, so zoom still works after intermediate FLAC eviction.
+    source = path.parent / f"{name}.flac"
+    if not source.exists():
+        source = path.parent / f"preview_{name}.opus"
+    if not source.exists():
+        raise HTTPException(404, "波形の音声が見つかりません。上流ステージを再実行してください")
+    try:
+        peaks = analysis.compute_peak_range(source, start_s, end_s)
+    except ffmpeg.FFmpegError:
+        raise HTTPException(409, "詳細波形を読み込めません。音声の成果物を確認してください")
+    return {"peaks": peaks, "duration": duration, "start_s": start_s, "end_s": end_s}
 
 
 # ---------- 成果物 / 容量 ----------

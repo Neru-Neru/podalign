@@ -29,10 +29,11 @@ input, select {
   background: var(--panel2); color: var(--text);
   border: 1px solid #3a3f47; border-radius: 4px; padding: 4px 8px;
 }
-.layout { display: flex; min-height: 100vh; }
-.main { flex: 1; padding: 20px 28px; max-width: 980px; }
+.layout { display: flex; width: 100%; max-width: 1440px; min-height: 100vh; margin: 0 auto; }
+.main { flex: 1; min-width: 0; width: 100%; padding: 20px 28px; max-width: 1180px; margin: 0 auto; }
+.layout > .main { max-width: none; }
 .sidebar {
-  width: 240px; padding: 20px 16px; background: var(--panel);
+  width: 260px; flex-shrink: 0; overflow-wrap: anywhere; padding: 20px 16px; background: var(--panel);
   border-left: 1px solid #2c313a;
 }
 .card {
@@ -40,7 +41,7 @@ input, select {
   padding: 16px 18px; margin-bottom: 14px;
 }
 .card.collapsed { padding: 10px 18px; }
-.stage-head { display: flex; align-items: center; gap: 10px; cursor: pointer; }
+.stage-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; cursor: pointer; }
 .stage-head h3 { margin: 0; font-size: 15px; flex: 1; }
 .badge {
   font-size: 11px; padding: 2px 8px; border-radius: 10px; white-space: nowrap;
@@ -71,7 +72,7 @@ button.small { padding: 4px 8px; font-size: 0.85em; }
 .warn-list { color: var(--warn); margin: 8px 0 0; padding-left: 18px; font-size: 12.5px; }
 .log { color: var(--err); font-family: monospace; font-size: 11.5px; white-space: pre-wrap; }
 .progress-msg { color: var(--accent); font-size: 12.5px; }
-.upload-row { display: grid; grid-template-columns: 180px 1fr 90px; gap: 10px; align-items: center; margin-bottom: 8px; }
+.upload-row { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(80px, 1fr) minmax(100px, auto); gap: 10px; align-items: center; margin-bottom: 8px; }
 .bar { background: var(--panel2); height: 8px; border-radius: 4px; overflow: hidden; }
 .bar > div { background: var(--accent); height: 100%; transition: width .3s; }
 .bar.done > div { background: var(--ok); }
@@ -89,3 +90,35 @@ a { color: var(--accent); }
 .proj-item { display: flex; gap: 12px; align-items: center; padding: 10px 4px; border-bottom: 1px solid #2c313a; }
 .proj-item .name { flex: 1; cursor: pointer; font-size: 15px; }
 .svg-chart { background: var(--panel2); border-radius: 6px; }
+.cleanup-speaker { border: 1px solid var(--border, #57606c); border-radius: 6px; margin: 12px 0; padding: 12px; }
+.cleanup-speaker legend { padding: 0 6px; }
+.cleanup-fields select { padding: 6px; }
+
+.asset-name { overflow-wrap: anywhere; color: var(--text); font-size: 12px; margin-top: 3px; }
+.stage-runtime { color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.selection-player input[type="range"] { flex: 1; min-width: 80px; accent-color: var(--accent); }
+.selection-player output { font-variant-numeric: tabular-nums; white-space: nowrap; font-size: 12px; }
+.mute-wave-wrap { position: relative; }
+.mute-wave { width: 100%; height: 120px; display: block; touch-action: none; cursor: crosshair; background: var(--panel2); border-radius: 6px; }
+.context-menu { position: absolute; z-index: 5; background: var(--panel); padding: 4px; border: 1px solid var(--dim); border-radius: 6px; }
+.mute-list { padding-left: 20px; }
+.mute-list li { margin: 6px 0; }
+@media (max-width: 900px) {
+  .layout { flex-direction: column; }
+  .sidebar { width: 100%; border-left: 0; border-top: 1px solid #2c313a; }
+}
+@media (max-width: 600px) {
+  .main { padding: 14px 12px; }
+  .card { padding: 14px 12px; }
+  .params { grid-template-columns: minmax(0, 1fr); }
+  .upload-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .upload-row .bar { grid-column: 1 / -1; grid-row: 2; }
+  .stage-head h3 { flex-basis: 100%; }
+}
+
+.mute-zoom-controls { margin: 10px 0 6px; }
+.mute-ruler { display: flex; justify-content: space-between; gap: 4px; margin-top: 4px; color: var(--dim); font-size: 11px; font-variant-numeric: tabular-nums; }
+.mute-navigation { margin: 8px 0; }
+.mute-navigation input[type="range"] { flex: 1; min-width: 60px; accent-color: var(--accent); }
+.mute-navigation label { display: inline-flex; gap: 6px; align-items: center; margin-top: 6px; }
+.mute-navigation input[type="text"] { width: 140px; }

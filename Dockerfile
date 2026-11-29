@@ -24,8 +24,9 @@ RUN ffmpeg -filters 2>/dev/null | grep -q rubberband || \
 
 WORKDIR /srv
 COPY pyproject.toml LICENSE NOTICE ./
-RUN pip install --no-cache-dir fastapi "uvicorn[standard]" numpy
+RUN pip install --no-cache-dir fastapi "uvicorn[standard]" numpy "onnxruntime>=1.16.1,<1.24"
 COPY app/ app/
+RUN python -c "from app.pipeline.vad import SileroVAD; import numpy as np; SileroVAD()(np.zeros(256, dtype=np.float32))"
 COPY presets/ presets/
 COPY --from=web /build/dist web/dist
 
