@@ -67,6 +67,15 @@ def start(project_id: str, stage: str, params: dict | None) -> None:
                     )
             _check_disk(doc)
             st = doc["stages"][stage]
+            if stage == "cleanup":
+                try:
+                    from .pipeline.noise_reduction import merge_params
+                    st["params"] = merge_params(st["params"], params)
+                    from .pipeline.cleanup_edits import input_length_samples, mute_regions
+                    mute_regions(st["params"], prj.speaker_roles(doc), input_length_samples(doc))
+                except ValueError as exc:
+                    raise NotRunnable(str(exc)) from exc
+                params = None  # already merged and validated, including an empty request
             if params:
                 if stage == "trim":
                     # 部分指定でも既定値を失わないように Trim だけはマージする。

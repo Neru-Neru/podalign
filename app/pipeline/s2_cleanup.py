@@ -1,108 +1,167 @@
-"""Stage 3 — Cleanup(話者ごとの整音)。順序が音質を決める(§7)。
-
-1. ハイパス 80Hz(DC も落ちる) 2. ハム自動検出→ノッチ 3. declick/declip(QC 検出時)
-4. afftdn(ノイズフロア自動推定、削減量 12dB クランプ) 5. ディエッサー
-6. ノイズゲート(range で -12dB に留める)
-7. 話者間ラウドネス整合: ebur128 測定 + volume の純線形ゲインで -20 LUFS(R-5)
-"""
+"""Stage 3 — per-speaker Cleanup with conservative NR and removed-noise previews."""
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 
-from . import analysis, ffmpeg
+import numpy as np
+
+from . import analysis, ffmpeg, noise_reduction as nr
 from .base import PREVIEW_BITRATE_CLEANUP, StageContext
+from .cleanup_edits import mute_filter, mute_regions
 
 
-def build_chain(
-    params: dict, noise_floor_db: float, hum_hz: int | None, needs_declip: bool
-) -> str:
-    nr_db = min(float(params["nr_max_db"]), 12.0)   # かけすぎ=水中音が最大の失敗モード
+def filter_parts(params: dict, noise_floor_db: float, hum_hz: int | None,
+                 needs_declip: bool, setting: dict, applied_db: float,
+                 gain_smooth: int = 0, gate_floor_db: float | None = None) -> tuple[str, str, str]:
     nf = max(-80.0, min(-20.0, noise_floor_db))
-    gate_thr = max(-90.0, nf + 6.0)
-    filters = [
-        f"highpass=f={int(params['highpass_hz'])}:p=2",
-    ]
+    gate_nf = nf if gate_floor_db is None else max(-80.0, min(-20.0, gate_floor_db))
+    before = [f"highpass=f={int(params['highpass_hz'])}:p=2"]
     if hum_hz:
-        # 基本波と倍音3本をノッチ(日本は東西で 50/60Hz が違うため自動検出 — §7)
-        for k in (1, 2, 3):
-            filters.append(f"bandreject=f={hum_hz * k}:w={2 * k}")
+        before.extend(f"bandreject=f={hum_hz * k}:w={2 * k}" for k in (1, 2, 3))
+    if needs_declip or params.get("declick_enabled", False):
+        before.append("adeclick")
     if needs_declip:
-        filters.append("adeclick")
-        filters.append("adeclip")
-    filters.append(f"afftdn=nr={nr_db}:nf={nf:.1f}:tn=1")
-    i = float(params["deess_intensity"])
-    filters.append(f"deesser=i={i}:m=0.5:f=0.5")
-    filters.append(
-        f"agate=threshold={gate_thr:.1f}dB:range={float(params['gate_range_db'])}dB"
-        ":attack=10:release=250"
+        before.append("adeclip")
+    denoise = ""
+    if applied_db > 0:
+        denoise = f"afftdn=nr={applied_db}:nf={nf:.1f}:tn={int(setting['track_noise'])}"
+        if gain_smooth:
+            denoise += f":gs={gain_smooth}"
+    after = (
+        f"deesser=i={float(params['deess_intensity'])}:m=0.5:f=0.5,"
+        f"agate=threshold={max(-90.0, gate_nf + 6.0):.1f}dB:"
+        f"range={float(params['gate_range_db'])}dB:attack=10:release=250"
     )
-    return ",".join(filters)
+    return ",".join(before), denoise, after
+
+
+def build_chain(params: dict, noise_floor_db: float, hum_hz: int | None,
+                needs_declip: bool) -> str:
+    """Compatibility helper: old settings still produce the original filter chain."""
+    setting = nr.resolve_setting(params, "speaker_a")
+    applied = 0 if setting["mode"] == "off" else setting["reduction_db"]
+    return ",".join(p for p in filter_parts(
+        params, noise_floor_db, hum_hz, needs_declip, setting, applied
+    ) if p)
 
 
 def _process(ctx: StageContext, role: str, params: dict) -> dict:
-    # 新規プロジェクトは Trim 後、旧 project.json は Sync 直後を読む。
     input_stage = "trim" if "trim" in ctx.doc["stage_order"] else "sync"
     src = ctx.upstream_dir(input_stage) / f"{role}.flac"
     out = ctx.out_dir / f"{role}.flac"
-
+    setting = nr.resolve_setting(params, role)
+    edits = mute_regions(params, ctx.speakers).get(role, [])
+    if edits:
+        edits = mute_regions(params, ctx.speakers, round(ffmpeg.probe(src)["duration"] * 48000)).get(role, [])
     ctx.progress(f"cleanup 解析: {role}")
-    x = ffmpeg.decode_f32(src, rate=8000)
-    noise_floor = analysis.find_noise_floor(x, 8000)
-    hum = analysis.detect_hum(x, 8000)
+    warnings: list[str] = []
+    if setting["legacy"]:
+        # Preserve the old percentile estimate and gate behavior, including GC regeneration.
+        x = ffmpeg.decode_f32(src, rate=8000)
+        floor = analysis.find_noise_floor(x, 8000)
+        hum = analysis.detect_hum(x, 8000)
+        silent = not bool(np.any(x))
+        detail = {"recommended_db": None, "confidence": None, "reason": "従来の共通設定を維持しています",
+                  "speech_db": None, "level_gap_db": None, "noise_seconds": None,
+                  "speech_seconds": None, "model_version": None}
+        applied = setting["reduction_db"]
+        gate_floor = floor
+    else:
+        detail = nr.analyze_track(src, ctx.doc, role, use_vad=(
+            setting["mode"] != "off" and not (setting["mode"] == "manual" and setting["reduction_db"] == 0)
+        ))
+        warnings.extend(detail.pop("warnings"))
+        floor = detail["noise_floor_db"]
+        gate_floor = detail["fallback_noise_floor_db"]
+        if floor is None:
+            floor = gate_floor
+        hum, silent = detail["hum_hz"], detail["silent"]
+        applied = detail["recommended_db"] if setting["mode"] == "auto" else setting["reduction_db"]
+        if setting["mode"] == "off":
+            applied = 0.0
+        elif setting["mode"] == "auto" and detail["confidence"] == "low":
+            if detail["reason"] not in warnings:
+                warnings.append(detail["reason"])
+    if silent:
+        applied = 0.0
+        warnings.append("完全無音のためNRと音量増幅を行いません")
+    smooth = 0
+    if applied > 0 and not setting["legacy"]:
+        if "gs" in ffmpeg.afftdn_options():
+            smooth = 5
+        else:
+            warnings.append("このFFmpegはNRの平滑化(gs)に非対応です。FFmpegを更新すると利用できます")
     needs_declip = (
         ctx.doc["stages"]["ingest"]["report"]
         .get("tracks", {}).get(role, {}).get("needs_declip", False)
     )
-    chain = build_chain(params, noise_floor, hum, needs_declip)
-
-    # パスB: チェーン適用 + 同時に ebur128 測定(asplit で null 側に分岐)
-    ctx.progress(f"cleanup 適用: {role}")
+    before, denoise, after = filter_parts(
+        params, floor, hum, needs_declip, setting, applied, smooth, gate_floor
+    )
+    pad, restore_length = "", ""
+    if denoise and not setting["legacy"]:
+        # afftdn in FFmpeg 4.4 drops its final 25ms. Feed enough tail to flush it,
+        # then retain the exact input sample count; the filter has no start delay.
+        samples = round(ffmpeg.probe(src)["duration"] * 48000)
+        pad, restore_length = "apad=pad_len=4800,", f",atrim=end_sample={samples}"
+    main_nr = f"{pad}{denoise}{restore_length}" if denoise else ""
+    chain = ",".join(p for p in (before, main_nr, after) if p)
     tmp = ctx.out_dir / f"_{role}_pregain.flac"
+    noise_tmp = ctx.out_dir / f"_{role}_noise.flac"
+    noise_preview = f"{role}_noise" if applied > 0 else None
+    # Both afftdn instances see exactly the same pre-NR signal and settings.
+    if noise_preview:
+        graph = (f"[0:a]{before},asplit[main_in][noise_in];"
+                 f"[main_in]{main_nr},{after},asplit[keep][meter];"
+                 f"[noise_in]{pad}{denoise}:om=n{restore_length}[removed];[meter]ebur128=peak=none[m]")
+        extra = ["-map", "[removed]", *ffmpeg.FLAC24, str(noise_tmp)]
+    else:
+        graph = f"[0:a]{chain},asplit[keep][meter];[meter]ebur128=peak=none[m]"
+        extra = []
+    ctx.progress(f"cleanup 適用: {role} (NR {applied:g}dB)")
     stderr = ffmpeg.run([
-        "-i", str(src),
-        "-filter_complex",
-        f"[0:a]{chain},asplit[keep][meter];[meter]ebur128=peak=none[m]",
+        "-i", str(src), "-filter_complex", graph,
         "-map", "[keep]", *ffmpeg.FLAC24, str(tmp),
-        "-map", "[m]", "-f", "null", "-",
+        "-map", "[m]", "-f", "null", "-", *extra,
     ])
     summary = stderr[stderr.rfind("Summary:"):]
-    m = ffmpeg._EBUR_I.search(summary)
-    if not m:
+    match = ffmpeg._EBUR_I.search(summary)
+    if not match and not silent:
         raise ffmpeg.FFmpegError(["ebur128", role], stderr)
-    measured_i = float(m.group(1))
-
-    # パスC: 純線形ゲインで target LUFS へ(loudnorm は使わない — R-5)
-    gain_db = float(params["target_lufs"]) - measured_i
+    measured_i = float(match.group(1)) if match and not silent else None
+    gain_db = 0.0 if silent else float(params["target_lufs"]) - measured_i
     ctx.progress(f"cleanup ゲイン整合: {role} ({gain_db:+.1f}dB)")
-    ffmpeg.run(["-i", str(tmp), "-af", f"volume={gain_db:.2f}dB",
-                *ffmpeg.FLAC24, str(out)])
+    # Silence after all filters and gain, so ringing cannot leak into edited samples.
+    final_chain = ",".join(p for p in (f"volume={gain_db:.2f}dB", mute_filter(edits)) if p)
+    ffmpeg.run(["-i", str(tmp), "-af", final_chain, *ffmpeg.FLAC24, str(out)])
     tmp.unlink()
-
     ctx.make_preview(out, role, bitrate=PREVIEW_BITRATE_CLEANUP)
     ctx.make_peaks(out, role)
+    if noise_preview:
+        ctx.make_preview(noise_tmp, noise_preview, bitrate=PREVIEW_BITRATE_CLEANUP)
+        noise_tmp.unlink()
     return {
-        "noise_floor_db": round(noise_floor, 1),
-        "hum_hz": hum,
-        "declip_applied": needs_declip,
-        "nr_db": min(float(params["nr_max_db"]), 12.0),
-        "loudness_before_gain": measured_i,
-        "align_gain_db": round(gain_db, 2),
-        "filter_chain": chain,
+        **detail,
+        "declick_applied": needs_declip or params.get("declick_enabled", False),
+        "mute_regions": [{"start_s": first / 48000, "end_s": last / 48000} for first, last in edits],
+        "noise_floor_db": round(floor, 1), "hum_hz": hum, "declip_applied": needs_declip,
+        "filter_noise_floor_db": round(max(-80.0, min(-20.0, floor)), 1),
+        "nr_mode": setting["mode"], "nr_db": applied, "requested_nr_db": setting["reduction_db"],
+        "noise_estimate_db": detail.get("noise_floor_db"),
+        "track_noise": setting["track_noise"], "gain_smooth": smooth, "legacy_nr": setting["legacy"],
+        "noise_preview": noise_preview, "loudness_before_gain": measured_i,
+        "align_gain_db": round(gain_db, 2), "filter_chain": chain, "warnings": warnings,
     }
 
 
 def run(ctx: StageContext, params: dict) -> dict:
-    with ThreadPoolExecutor(max_workers=2) as pool:   # N-4: トラック並列度 2
-        results = dict(zip(
-            ctx.speakers,
-            pool.map(lambda r: _process(ctx, r, params), ctx.speakers),
-        ))
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = dict(zip(ctx.speakers, pool.map(lambda r: _process(ctx, r, params), ctx.speakers)))
     warnings = []
-    for role, rep in results.items():
-        if rep["hum_hz"]:
-            warnings.append(f"{role}: {rep['hum_hz']}Hz ハムを検出しノッチ適用")
-        if abs(rep["align_gain_db"]) > 12:
-            warnings.append(
-                f"{role}: ラウドネス整合ゲインが {rep['align_gain_db']:+.1f}dB と大きい。素材レベルを確認"
-            )
+    for role, report in results.items():
+        warnings.extend(f"{role}: {warning}" for warning in report["warnings"])
+        if report["hum_hz"]:
+            warnings.append(f"{role}: {report['hum_hz']}Hz ハムを検出しノッチ適用")
+        if abs(report["align_gain_db"]) > 12:
+            warnings.append(f"{role}: ラウドネス整合ゲインが {report['align_gain_db']:+.1f}dB と大きい。素材レベルを確認")
     return {"tracks": results, "warnings": warnings}

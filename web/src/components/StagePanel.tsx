@@ -3,6 +3,10 @@ import { Project, StageState, api, STAGE_LABELS, speakerRoles } from "../api";
 import ABPlayer from "./ABPlayer";
 import SyncView from "./SyncView";
 import TrimView from "./TrimView";
+import CleanupFields from "./CleanupFields";
+import CleanupEditor from "./CleanupEditor";
+import StageRuntime from "./StageRuntime";
+import { formatTime } from "../time";
 
 const LEGACY_STAGE_LABELS: Record<string, string> = {
   cleanup: "2. Cleanup(整音)", dynamics: "3. Dynamics(コンプ・EQ)",
@@ -187,7 +191,7 @@ function MixFields({
       </div>
       <h4>ミックス設定</h4>
       <ParamFields value={{
-        pan_width: params.pan_width, premix_gain_db: params.premix_gain_db,
+        pan_width: params.pan_width ?? 0, premix_gain_db: params.premix_gain_db,
         bgm_bed_db: params.bgm_bed_db, duck_threshold_db: params.duck_threshold_db,
         duck_ratio: params.duck_ratio, bgm_loop_crossfade_s: params.bgm_loop_crossfade_s,
       }} path={[]} onChange={onChange} />
@@ -237,10 +241,10 @@ function StageReport({ stage, state }: { stage: string; state: StageState }) {
   if (stage === "sync") return <SyncView stage={state} />;
   if (stage === "trim") {
     return <ReportTable rows={[
-      ["指定開始", r.requested_start_s == null ? "0 (既定)" : `${r.requested_start_s} 秒`],
-      ["指定終了", r.requested_end_s == null ? "Sync の全長 (既定)" : `${r.requested_end_s} 秒`],
-      ["適用範囲", `${r.applied_start_s} - ${r.applied_end_s} 秒`],
-      ["出力長", `${r.output_length_s} 秒`],
+      ["指定開始", r.requested_start_s == null ? "00:00 (既定)" : formatTime(r.requested_start_s, true)],
+      ["指定終了", r.requested_end_s == null ? "Sync の全長 (既定)" : formatTime(r.requested_end_s, true)],
+      ["適用範囲", `${formatTime(r.applied_start_s, true)} - ${formatTime(r.applied_end_s, true)}`],
+      ["出力長", formatTime(r.output_length_s, true)],
       ["境界", `${r.start_sample} - ${r.end_sample} samples @ ${r.sample_rate}Hz`],
     ]} />;
   }
@@ -249,15 +253,22 @@ function StageReport({ stage, state }: { stage: string; state: StageState }) {
       <div className="report">
         <table>
           <thead><tr>
-            <th>トラック</th><th>ノイズフロア</th><th>ハム</th><th>NR量</th><th>整合ゲイン</th>
+            <th>トラック</th><th>モード</th><th>推定ノイズ</th><th>声とのレベル差</th>
+            <th>推奨量</th><th>適用量</th><th>推定の確かさ</th><th>自動判定理由</th><th>ハム</th><th>整合ゲイン</th>
           </tr></thead>
           <tbody>
             {Object.entries(r.tracks ?? {}).map(([role, t]: [string, any]) => (
               <tr key={role}>
                 <td>{role}</td>
-                <td>{t.noise_floor_db} dB</td>
-                <td>{t.hum_hz ? `${t.hum_hz}Hz 除去` : "なし"}</td>
+                <td>{({ auto: "自動", manual: "手動", off: "無効" } as Record<string, string>)[t.nr_mode] ?? "従来設定"}</td>
+                <td>{t.noise_estimate_db != null ? `${t.noise_estimate_db} dBFS`
+                  : t.legacy_nr || !t.nr_mode ? `${t.noise_floor_db} dBFS` : "判定できません"}</td>
+                <td>{t.level_gap_db != null ? `${t.level_gap_db} dB` : "-"}</td>
+                <td>{t.recommended_db != null ? `${t.recommended_db} dB` : "-"}</td>
                 <td>{t.nr_db} dB</td>
+                <td>{t.confidence === "high" ? "高" : t.confidence === "low" ? "低" : "-"}</td>
+                <td>{t.reason ?? "従来の共通設定"}</td>
+                <td>{t.hum_hz ? `${t.hum_hz}Hz 除去` : "なし"}</td>
                 <td>{t.align_gain_db > 0 ? "+" : ""}{t.align_gain_db} dB</td>
               </tr>
             ))}
@@ -304,6 +315,11 @@ export default function StagePanel({
   const [params, setParams] = useState<Record<string, any>>(state.params);
   const [error, setError] = useState("");
   const savedParams = JSON.stringify(state.params);
+  const cleanupDirty = stage === "cleanup" && JSON.stringify(params) !== savedParams;
+  const revision = (s: string) => {
+    const value = project.stages[s];
+    return `${value?.input_fingerprint ?? ""}|${value?.finished_at ?? ""}`;
+  };
 
   // 承認されたら自動で折りたたむ(手動トグルは維持)
   useEffect(() => { setOpen(status !== "approved"); }, [status]);
@@ -344,12 +360,13 @@ export default function StagePanel({
         {status === "running" && state.progress && (
           <span className="progress-msg">{state.progress}</span>
         )}
+        <StageRuntime state={state} />
         <span className={`badge ${status}`}>{STATUS_LABELS[status]}</span>
       </div>
       {open && (
         <div onClick={e => e.stopPropagation()}>
           {stage === "trim" ? (
-            <TrimView
+            <TrimView key={revision("sync")}
               projectId={project.id} speakers={speakerRoles(project)} params={params}
               programLengthSamples={Number(project.stages.sync?.report?.program_length_samples ?? 0)}
               onChange={(start, end) => {
@@ -357,6 +374,18 @@ export default function StagePanel({
                 setParam(["end_s"], end);
               }}
             />
+          ) : stage === "cleanup" ? (
+            <>
+              <CleanupFields params={params} speakers={speakerRoles(project)} onChange={setParam} />
+              <CleanupEditor project={project} params={params} onChange={setParam}
+                revision={revision(project.stage_order.includes("trim") ? "trim" : "sync")} />
+              <details>
+                <summary>その他の整音設定</summary>
+                <div className="params"><ParamFields value={Object.fromEntries(
+                  Object.entries(params).filter(([key]) => !["nr_max_db", "nr_default", "nr_by_speaker", "declick_enabled", "mute_regions"].includes(key))
+                )} path={[]} onChange={setParam} /></div>
+              </details>
+            </>
           ) : stage === "mix" ? (
             <div className="params">
               <MixFields params={params}
@@ -374,7 +403,7 @@ export default function StagePanel({
                 ? "再実行" : "実行"}
             </button>
             {status === "done" && (
-              <button onClick={approve} style={{ background: "var(--ok)" }}>
+              <button onClick={approve} disabled={cleanupDirty} style={{ background: "var(--ok)" }}>
                 承認して次へ
               </button>
             )}
@@ -382,6 +411,7 @@ export default function StagePanel({
               <span className="muted">上流ステージの承認待ち</span>
             )}
           </div>
+          {cleanupDirty && <p className="muted">未反映の変更があります。実行して試聴してから承認してください。</p>}
           {error && <p className="log">{error}</p>}
           {status === "failed" && state.log_tail.length > 0 && (
             <p className="log">{state.log_tail.join("\n")}</p>
@@ -406,14 +436,17 @@ export default function StagePanel({
                 <div style={{ marginTop: 12 }}>
                   {tracksFor(stage, project).map(t => (
                     <ABPlayer
-                      key={t.name}
+                      key={`${t.name}|${revision(stage)}|${t.ab ? revision(t.ab.stage) : ""}`}
                       label={t.name}
-                      processedUrl={api.previewUrl(project.id, stage, t.name)}
+                      processedUrl={api.previewUrl(project.id, stage, t.name, revision(stage))}
+                      noiseUrl={stage === "cleanup" && state.report?.tracks?.[t.name]?.noise_preview
+                        ? api.previewUrl(project.id, stage, state.report.tracks[t.name].noise_preview, revision(stage))
+                        : undefined}
                       originalUrl={t.ab
-                        ? api.previewUrl(project.id, t.ab.stage, t.ab.name)
+                        ? api.previewUrl(project.id, t.ab.stage, t.ab.name, revision(t.ab.stage))
                         : undefined}
                       peaksUrl={t.peaks
-                        ? api.peaksUrl(project.id, stage, t.name)
+                        ? api.peaksUrl(project.id, stage, t.name, revision(stage))
                         : undefined}
                     />
                   ))}

@@ -44,6 +44,10 @@ _BUILTIN_PARAMS: dict[str, dict] = {
     "cleanup": {
         "highpass_hz": 80,
         "nr_max_db": 12.0,
+        "nr_default": {"mode": "auto", "reduction_db": 3.0, "track_noise": False},
+        "nr_by_speaker": {},
+        "declick_enabled": True,
+        "mute_regions": {},
         "gate_range_db": -12.0,
         "target_lufs": -20.0,
         "deess_intensity": 0.3,
@@ -56,7 +60,7 @@ _BUILTIN_PARAMS: dict[str, dict] = {
         "eq_mud_db": -2.0,
     },
     "mix": {
-        "pan_width": 0.3,
+        "pan_width": 0.0,
         "premix_gain_db": -7.0,
         "bgm_bed_db": -24.0,
         "duck_threshold_db": -30.0,
@@ -210,6 +214,10 @@ def expected_fingerprints(doc: dict) -> dict[str, str | None]:
     prev: str | None = None
     for stage in doc["stage_order"]:
         params = canonical_json(doc["stages"][stage]["params"])
+        if stage == "cleanup":
+            from .pipeline.noise_reduction import PROCESSING_VERSION, is_modern
+            if is_modern(doc["stages"][stage]["params"]):
+                params += "|" + PROCESSING_VERSION
         base = seed if prev is None else prev
         prev = hashlib.sha256(f"{stage}|{base}|{params}".encode()).hexdigest()
         fps[stage] = "sha256:" + prev

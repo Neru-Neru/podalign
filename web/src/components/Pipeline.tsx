@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Project, api, fmtBytes } from "../api";
+import { Project, api, fmtBytes, ROLE_LABELS } from "../api";
 import StagePanel from "./StagePanel";
 import Uploader from "./Uploader";
 
@@ -44,7 +44,6 @@ export default function Pipeline({
 
   const anyRunning = project.stage_order.some(
     s => project.stages[s].status === "running");
-  const assetsReady = project.assets_ready;
 
   return (
     <div className="layout">
@@ -53,7 +52,7 @@ export default function Pipeline({
           <a href="#" onClick={e => { e.preventDefault(); onBack(); }}>← 一覧</a>
           <h1 style={{ margin: 0 }}>{project.name}</h1>
         </div>
-        {!assetsReady && <Uploader project={project} />}
+        <Uploader project={project} />
         {project.stage_order.map(stage => (
           <StagePanel
             key={stage}
@@ -76,7 +75,8 @@ export default function Pipeline({
         <div className="section-title" style={{ marginTop: 24 }}>素材</div>
         {Object.entries(project.assets).map(([role, a]) => (
           <p key={role} className="muted" style={{ margin: "3px 0" }}>
-            {role}: {a.status === "ready" ? fmtBytes(a.bytes) : a.status}
+            {ROLE_LABELS[role] ?? role}: {a.orig_name || "ファイル名不明"}<br />
+            {a.status === "ready" ? `完了 (${fmtBytes(a.bytes)})` : a.status === "processing" ? "変換中" : a.status === "uploading" ? "送信中" : "失敗"}
           </p>
         ))}
         {Object.keys(project.assets).length === 0 && (

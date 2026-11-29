@@ -253,7 +253,7 @@ def detect_hum(x: np.ndarray, sr: int) -> int | None:
     for f0 in (50, 60):
         hum = band_power(f0, 1.0)
         neighbor = max(band_power(f0 - 8, 3.0), band_power(f0 + 8, 3.0), 1e-18)
-        ratio_db = 10 * np.log10(hum / neighbor)
+        ratio_db = 10 * np.log10(max(hum, 1e-18) / neighbor)
         if ratio_db > 10 and (best is None or ratio_db > best[1]):
             best = (f0, ratio_db)
     return best[0] if best else None
@@ -290,3 +290,19 @@ def compute_peaks(path: str | Path, n_points: int = 2400) -> list[float]:
     if len(carry):
         peaks.append(float(carry.max()))
     return [round(p, 4) for p in peaks]
+
+
+def compute_peak_range(path: str | Path, start_s: float, end_s: float, n_points: int = 2400) -> list[float]:
+    """Decode only a bounded zoom window; retain transient peaks at finer resolution."""
+    if not (np.isfinite(start_s) and np.isfinite(end_s) and 0 <= start_s < end_s
+            and end_s - start_s <= 120):
+        raise ValueError("波形の詳細範囲は0より長く120秒以内で指定してください")
+    if not 1 <= n_points <= 4800:
+        raise ValueError("波形の点数は1〜4800で指定してください")
+    samples = np.abs(ffmpeg.decode_f32(path, rate=8000, start=start_s, duration=end_s - start_s))
+    count = min(n_points, len(samples))
+    if not count:
+        return []
+    boundaries = np.arange(count + 1, dtype=np.int64) * len(samples) // count
+    return [round(float(samples[first:last].max()), 4)
+            for first, last in zip(boundaries[:-1], boundaries[1:])]

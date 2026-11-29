@@ -13,6 +13,7 @@ try {
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import StagePanel from './components/StagePanel';
+import { parseTime } from './time';
 const stage = (params = {}) => ({ params, status: 'pending', effective_status: 'pending',
   artifacts_evicted: false, started_at: null, finished_at: null, progress: '', log_tail: [], report: {} });
 const project = { id: 'test', name: 'test', assets_ready: true,
@@ -24,8 +25,11 @@ const project = { id: 'test', name: 'test', assets_ready: true,
 let submitted;
 let playing = false;
 let rejectPlay = false;
+let resolvePlay;
+let delayPlay = false;
 HTMLMediaElement.prototype.play = function () {
   if (rejectPlay) return Promise.reject(Error('play failed'));
+  if (delayPlay) return new Promise(resolve => { resolvePlay = () => { playing = true; resolve(); }; });
   playing = true;
   return Promise.resolve();
 };
@@ -37,13 +41,13 @@ window.fetch = async (url, options) => {
 const root = createRoot(document.getElementById('root'));
 const render = () => root.render(<StagePanel project={structuredClone(project)} stage="trim" anyRunning={false} onAction={() => {}} />);
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
-const values = () => [...document.querySelectorAll('.trim-fields input')].map(input => Number(input.value));
+const values = () => [...document.querySelectorAll('.trim-fields input')].map(input => parseTime(input.value));
 const check = (expected, label) => {
   if (JSON.stringify(values()) !== JSON.stringify(expected)) throw Error(label + ': ' + JSON.stringify(values()));
 };
 const input = (index, value) => {
   const element = document.querySelectorAll('.trim-fields input')[index];
-  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(element, String(value));
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(element, '00:' + String(value).padStart(2, '0'));
   element.dispatchEvent(new Event('input', { bubbles: true }));
 };
 (async () => {
@@ -51,16 +55,24 @@ const input = (index, value) => {
   input(0, 1); await wait(50);
   input(1, 9); await wait(50);
   check([1, 9], 'typed values');
-  const previewButton = () => [...document.querySelectorAll('button')].find(b => b.textContent === '選択範囲を試聴');
+  const previewButton = () => [...document.querySelectorAll('button')].find(b => b.textContent === '再生' || b.textContent === '一時停止');
   const audio = () => document.querySelector('audio');
   const ready = async () => { audio().dispatchEvent(new Event('loadedmetadata')); await wait(20); };
   if (!audio().src.includes('/stages/sync/preview?name=reference')) throw Error('preview must use Sync reference before Trim runs');
   if (!previewButton().disabled) throw Error('preview enabled before metadata');
   await ready();
+  const seek = () => document.querySelector('input[type=range]');
+  if (seek().min !== '0' || seek().max !== '8') throw Error('selection timeline must run from zero to selection length');
+  if (!document.querySelector('output').textContent.includes('00:00 / 00:08')) throw Error('relative time display missing');
   previewButton().click(); await wait(20);
   if (!playing || audio().currentTime !== 1 || submitted) throw Error('preview must start at selection without running Trim');
   audio().currentTime = 8; audio().dispatchEvent(new Event('timeupdate'));
   if (!playing) throw Error('preview stopped inside selection');
+  await wait(20);
+  if (Number(seek().value) !== 7) throw Error('relative playhead must subtract selection start');
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(seek(), '3');
+  seek().dispatchEvent(new Event('input', { bubbles: true })); await wait(20);
+  if (audio().currentTime !== 4) throw Error('relative seek must map to absolute source position');
   audio().currentTime = 9; audio().dispatchEvent(new Event('timeupdate'));
   if (playing) throw Error('preview did not stop at selection end');
   previewButton().click(); await wait(20);
@@ -81,6 +93,13 @@ const input = (index, value) => {
   audio().dispatchEvent(new Event('error')); await wait(20);
   if (!previewButton().disabled || !document.querySelector('[role="alert"]')) throw Error('load failure must disable range preview and show error');
   await ready();
+  delayPlay = true;
+  previewButton().click(); await wait(20);
+  input(0, 2); await wait(20);
+  resolvePlay(); await wait(20);
+  if (playing) throw Error('delayed play resumed obsolete selection');
+  delayPlay = false;
+  input(0, 1); await wait(20);
   const timer = setInterval(render, 1000);
   await wait(2200); check([1, 9], 'typed values after polling');
   const canvas = document.querySelector('canvas');
@@ -125,7 +144,7 @@ const input = (index, value) => {
   if (!result.stdout?.includes('<pre id="result">PASS</pre>')) {
     throw Error(result.stdout?.match(/<pre id="result">(.*?)<\/pre>/)?.[1] || result.error?.message || result.stderr);
   }
-  console.log('PASS: Trim preview and polling; Mix tail edit submits zero and preserves legacy settings.');
+  console.log('PASS: Trim mm:ss, one-click playback, relative seeking, polling; Mix tail edit submits zero and preserves legacy settings.');
 } finally {
   await rm(directory, { recursive: true, force: true });
 }

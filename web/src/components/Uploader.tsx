@@ -4,12 +4,14 @@ import { AssetState, Project, ROLES, ROLE_LABELS, fmtBytes, uploadAsset } from "
 /** 素材のロール割り当てアップロード。チャンク進捗 + レジューム表示(§9 画面1)。 */
 export default function Uploader({ project }: { project: Project }) {
   const [local, setLocal] = useState<Record<string, number>>({});
+  const [filenames, setFilenames] = useState<Record<string, string>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
   const busy = useRef<Set<string>>(new Set());
 
   const onPick = async (role: string, file: File | undefined) => {
     if (!file || busy.current.has(role)) return;
     busy.current.add(role);
+    setFilenames(names => ({ ...names, [role]: file.name }));
     setErrors(e => ({ ...e, [role]: "" }));
     try {
       await uploadAsset(project.id, role, file, received =>
@@ -48,13 +50,16 @@ export default function Uploader({ project }: { project: Project }) {
         return (
           <div key={role}>
             <div className="upload-row">
-              <span>{ROLE_LABELS[role]}</span>
+              <div>
+                <span>{ROLE_LABELS[role]}</span>
+                <div className="asset-name">{filenames[role] || a?.orig_name || (a ? "ファイル名不明" : "未選択")}</div>
+              </div>
               <div className={`bar ${a?.status === "ready" ? "done" : ""}`}>
                 <div style={{ width: `${frac * 100}%` }} />
               </div>
-              <span className="muted">{statusText(a, role)}</span>
+              <span className="muted">{!a && filenames[role] ? "送信準備中" : statusText(a, role)}</span>
             </div>
-            {(!a || a.status !== "ready") && (
+            {!project.assets_ready && (!a || a.status !== "ready") && (
               <input
                 type="file" accept="audio/*,.wav,.flac,.m4a,.mp3"
                 style={{ marginBottom: 8 }}
